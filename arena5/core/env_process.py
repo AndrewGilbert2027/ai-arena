@@ -74,4 +74,12 @@ class EnvironmentProcess():
 		if hasattr(self.env, "close"):
 			self.env.close()
 
+		# At the end of the run, send statistics back to the root process on the game outcomes
+		"""
+		1. Store the statistics in a dictionary or similar structure. (Keep track of opponent algos, scores, etc.)
+		2. Use the global_comm to send this data back to the root process. 
+		3. The root process can then handle the data as needed, such as logging or displaying results.
+		4. Ensure that the root process is prepared to receive this data, possibly by using a barrier or similar synchronization method.
+		"""
+
 

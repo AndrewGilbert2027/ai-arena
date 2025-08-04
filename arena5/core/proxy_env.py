@@ -23,6 +23,21 @@ def make_proxy_env(entity_idxs, obs_spaces, act_spaces, match_comm, match_root_r
 
 
 class gym_proxy_env():
+	"""
+	This is a proxy environment that conforms to the standard gym interface. 
+	It is used to communicate with a single entity in a multi-agent environment. 
+
+	@param entity_idx: The index of the entity this proxy is for relative to the match communication group. 
+	@param obs_space: The observation space for the entity.
+	@param act_space: The action space for the entity.
+	@param match_comm: The MPI communicator for the match.
+	@param match_root_rank: The rank of the main environment process in the match communicator.
+	@type entity_idx: int
+	@type obs_space: gym.spaces.Space
+	@type act_space: gym.spaces.Space
+	@type match_comm: mpi4py.MPI.Comm
+	@type match_root_rank: int
+	"""
 
 	def __init__(self, entity_idx, obs_space, act_space, match_comm, match_root_rank):
 		self.observation_space = obs_space
@@ -63,6 +78,7 @@ class gym_proxy_env():
 		nss, rs, done, infos = result
 		ns, r, info = nss[self.entity_idx], rs[self.entity_idx], infos[self.entity_idx]
 
+		#return the next state, reward, done flag, and info for the entity tied to this proxy
 		return ns, r, done, info
 
 
