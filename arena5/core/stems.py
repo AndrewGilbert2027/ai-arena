@@ -11,6 +11,8 @@ from arena5.algos.sac.sac_policy import SACPolicy
 from arena5.algos.ddpg.ddpg_policy import DDPGPolicy
 from arena5.algos.maddpg.maddpg_policy import MADDPGPolicy
 from arena5.algos.masac.masac_policy import MASACPolicy
+from arena5.algos.random_2.rand_policy import RandomPolicy2
+from arena5.algos.vpg.REINFORCE import ReinforcePolicy
 #from arena5.algos.hppo.hppo import HPPOPolicy
 
 from arena5.core.policy_record import PolicyRecord, get_dir_for_policy
@@ -18,15 +20,32 @@ from arena5.core.policy_record import PolicyRecord, get_dir_for_policy
 def make_stem(make_env_method, log_comms_dir, obs_spaces, act_spaces, additional_policies={}):
 	rank = MPI.COMM_WORLD.Get_rank()
 	if rank == 0:
-		# return an object to control arena
+		# return an object to control arena (main process is the only one that returns the object)
 		return UserStem(make_env_method, log_comms_dir, obs_spaces, act_spaces, additional_policies)
 	else:
+		# Every other process is a worker. (Either environment process or policy worker)
 		stem = WorkerStem(make_env_method, log_comms_dir, obs_spaces, act_spaces, additional_policies)
 		while True:
 			stem.loop() #loop indefinitely
 
 
 class UserStem(object):
+	"""
+	This is the user stem that controls the AI Arena. 
+	It is responsible for: 
+        1. Making sure there are enough processes to run the matches. 
+		2. Duplicating the match list if scaling is enabled and if there are enough processes. 
+		3. Broadcasting the match list, policy types, steps per match, entity remaps, and render flag. 
+		4. Waiting for the workers to complete training and gathering their results (dummy data for now). 
+
+	Important Notes:
+		- The user stem is the only process that returns an object. 
+		- All other processes are workers that run the matches and policies. 
+		- The user stem does not run any matches or policies itself, it only coordinates them.
+		- The user stem is responsible for scaling the matches if requested.
+	
+	! If you want to know more about how the training process is actually run, read the WorkerStem class !
+	"""
 
 	def __init__(self, make_env_method, log_comms_dir, obs_spaces, act_spaces, additional_policies):
 
@@ -45,7 +64,7 @@ class UserStem(object):
 
 		# if scale is turned on, duplicate the match list until we run out of processes
 		if scale:
-			num_duplicates = (avail_procs-1) // (min_procs-1)
+			num_duplicates = (avail_procs-1) // (min_procs-1) # Subtract 1 for the root process (not duplicated)
 			new_match_list = []
 			for m in match_list:
 				for d in range(num_duplicates):
@@ -102,12 +121,31 @@ class UserStem(object):
 		temp_pol_group_comm = self.global_comm.Create(self.global_comm.group.Excl([]))
 
 		# now wait for response from all the workers, gather dummy data as a syncing tool
-		_ = self.global_comm.gather(None, root=0)
+		# this will block until all workers have completed their work
+		# TODO: Finish the comment below. 
+		"""
+		From the environment processes, we will receive a dictionary that stores game statistics. 
+		"""
+		stats = self.global_comm.gather(None, root=0)
+		print("Gathered stats from all workers:", stats)
+		# this is a dummy gather to sync with the workers
 
 		mpi_print("ROUND COMPLETE!")
 
 class WorkerStem(object):
+	"""
+	This is the worker stem that runs the matches and policies. 
+	It is responsible for:
+		1. Receiving the match list, policy types, steps per match, entity remaps, and render flag from the user stem.
+		2. Creating a local communication group for each match. (Connecting environment processes and policy workers)
+		3. Running the environment process if it is the environment rank.
+		4. Running the policy if it is a policy worker rank.
+		5. Syncing with the user stem when done.
 
+	Important Notes:
+		- This is where the actual training happens. 
+		- A worker stem either becomes an environment process or a policy worker.
+	"""
 	def __init__(self, make_env_method, log_comms_dir, obs_spaces, act_spaces, additional_policies):
 
 		self.global_comm = MPI.COMM_WORLD
@@ -225,6 +263,8 @@ class WorkerStem(object):
 
 		# create a local comm between members of a single match
 		excluded = []
+		# exclude all ranks that are not part of the same match
+		# exclude all unused ranks as well. 
 		for rank in range(len(match_num_flat)):
 			if match_num_flat[rank] != my_match:
 				excluded.append(rank)
@@ -235,9 +275,12 @@ class WorkerStem(object):
 			match_group_comm = self.global_comm.Create(self.global_comm.group.Excl(excluded))
 
 			#everyone in the match group agrees on which rank is the environment
+			#the environment is the root process of the match group but its rank may not be 0.
+			#so we need to gather the ranks and bcast the root rank
 			my_packet = [match_group_comm.Get_rank(), my_pol==-1] #match rank and whether or not you are the environment
 
-			#root 0 gathers and then bcasts to everyone in the match
+			#root 0 gathers and then bcasts to everyone in the match (we only need one process to find the environment)
+			#root 0 could be any process in the match group. 
 			proc_info = match_group_comm.gather(my_packet, root=0)
 			if match_group_comm.Get_rank()==0:
 				for rank in range(len(proc_info)):
@@ -246,18 +289,17 @@ class WorkerStem(object):
 						match_group_comm.bcast(root_proc, root=0)
 						break
 			else:
-				root_proc = match_group_comm.bcast(None, root=0)
+				root_proc = match_group_comm.bcast(None, root=0) # all processes in the match group receive the environment rank.
 		else:
 			unused_group_comm = self.global_comm.Create(self.global_comm.group.Excl(unused_ranks))
 			unused_group_comm = self.global_comm.Create(self.global_comm.group.Excl(unused_ranks))
 
-		# now all procs in the match should have the root process rank
-
+		# now all procs in the match should have the root process rank (environment process)
 		if my_pol == -1:
 			mpi_print("I am an environment")
 			self.process = EnvironmentProcess(self.make_env_method, self.global_comm, match_group_comm, root_proc, will_call_render, env_kwargs=my_env_kwargs)
 			temp_pol_group_comm = self.global_comm.Create(self.global_comm.group.Excl([]))
-			self.process.proxy_sync()
+			self.process.proxy_sync() # sends out the environment observations to all the policies. 
 			self.process.run(steps_per_match)
 
 			del self.process
@@ -274,7 +316,7 @@ class WorkerStem(object):
 			for rank in range(len(policies_flat)):
 				if policies_flat[rank] != my_pol:
 					excluded.append(rank)
-			for rank in unused_ranks:
+			for rank in unused_ranks: # These are unused processes, so we exclude them as well. 
 				excluded.append(rank)
 
 			mpi_print("excluded ranks:", excluded)
@@ -300,7 +342,9 @@ class WorkerStem(object):
 				"sac":SACPolicy,
 				"masac":MASACPolicy,
 				"ddpg":DDPGPolicy,
-				"maddpg":MADDPGPolicy
+				"maddpg":MADDPGPolicy,
+				"random2":RandomPolicy2,
+				"vpg":ReinforcePolicy
 			}
 
 			#add custom policies here

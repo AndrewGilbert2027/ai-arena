@@ -23,8 +23,8 @@ match_list = [[1,2]]
 
 #for each policy above, what type of policy is it
 #you can specify a string name or a method to create a custom algorithm
-policy_types = {1:"ppo", 2:"random"}
+policy_types = {1:"vpg", 2:"random2"}
 
 #train with this configuration
-arena.kickoff(match_list, policy_types, 15000, render=True, scale=True)
+arena.kickoff(match_list, policy_types, 15000, render=False, scale=True)
 
